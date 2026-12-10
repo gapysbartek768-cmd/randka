@@ -1,0 +1,199 @@
+<!DOCTYPE html>
+<html lang="pl">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Małe pytanie ❤️</title>
+
+<style>
+*{box-sizing:border-box}
+body{
+  margin:0;min-height:100vh;display:flex;
+  justify-content:center;align-items:center;
+  padding:20px;font-family:Arial,sans-serif;
+  background:linear-gradient(135deg,#ffe0eb,#f5b5ce,#eaa0bd);
+  color:#593044
+}
+.card{
+  width:100%;max-width:430px;padding:35px 25px;
+  background:white;border-radius:25px;text-align:center;
+  box-shadow:0 15px 45px #a94c7040
+}
+h1{font-size:30px}
+p{color:#896779;line-height:1.6;overflow-wrap:anywhere}
+.heart{font-size:55px;margin-bottom:15px}
+button{
+  border:0;border-radius:13px;padding:15px 25px;
+  margin:8px;font-size:16px;font-weight:bold;cursor:pointer
+}
+.yes{background:#c94f7c;color:white}
+.no{background:#f7e5ed;color:#a33e68}
+input,textarea{
+  width:100%;padding:13px;margin:8px 0 16px;
+  border:1px solid #e8c8d6;border-radius:10px;
+  font-size:15px;font-family:Arial
+}
+label{display:block;text-align:left;font-weight:bold;font-size:14px}
+textarea{min-height:100px}
+.full{width:100%;margin:10px 0}
+.small{font-size:12px;color:#a18b98}
+</style>
+</head>
+
+<body>
+<div class="card" id="app">
+  <div class="heart">❤️</div>
+  <h1>Mam do Ciebie pytanie...</h1>
+  <p>Czy dasz się zaprosić na randkę? 🥰</p>
+  <button class="yes" onclick="tak()">TAK ❤️</button>
+  <button class="no" onclick="nie()">NIE</button>
+  <p class="small">Bez presji. Szczerość jest najważniejsza.</p>
+</div>
+
+<script>
+const app=document.getElementById("app");
+const API="/.netlify/functions/responses";
+
+function pokaz(html){app.innerHTML=html}
+function powrot(){return '<button class="no full" onclick="start()">Wróć</button>'}
+
+function start(){
+  history.replaceState(null,"",location.pathname);
+  pokaz(`
+    <div class="heart">❤️</div>
+    <h1>Mam do Ciebie pytanie...</h1>
+    <p>Czy dasz się zaprosić na randkę? 🥰</p>
+    <button class="yes" onclick="tak()">TAK ❤️</button>
+    <button class="no" onclick="nie()">NIE</button>
+    <p class="small">Bez presji. Szczerość jest najważniejsza.</p>
+  `);
+}
+
+function tak(){
+  pokaz(`
+    <div class="heart">🥰</div>
+    <h1>Super!</h1>
+    <p>To ustalmy naszą randkę ❤️</p>
+    <form onsubmit="wyslijTak(event)">
+      <label>Data randki:</label>
+      <input type="date" id="data" required>
+      <label>Godzina:</label>
+      <input type="time" id="godzina" required>
+      <label>Miejsce randki:</label>
+      <input type="text" id="miejsce" maxlength="160"
+      placeholder="Gdzie się wybierzemy?" required>
+      <button class="yes full" type="submit">Potwierdzam ❤️</button>
+    </form>
+    ${powrot()}
+  `);
+  document.getElementById("data").min=new Date().toLocaleDateString("en-CA");
+}
+
+function nie(){
+  pokaz(`
+    <div class="heart">🥺</div>
+    <h1>Ojej...</h1>
+    <p>Mogę wiedzieć dlaczego? Oczywiście, jeśli masz ochotę odpowiedzieć.</p>
+    <form onsubmit="wyslijNie(event)">
+      <label>Dlaczego?</label>
+      <textarea id="powod" maxlength="1000"
+      placeholder="Napisz swoją odpowiedź..."></textarea>
+      <button class="yes full" type="submit">Wyślij odpowiedź</button>
+    </form>
+    ${powrot()}
+  `);
+}
+
+async function zapisz(choice,answer){
+  pokaz('<div class="heart">💌</div><h1>Chwilka...</h1><p>Zapisuję odpowiedź.</p>');
+  try{
+    const res=await fetch(API,{
+      method:"POST",
+      headers:{"Content-Type":"application/json"},
+      body:JSON.stringify({choice,answer})
+    });
+    const data=await res.json();
+    if(!res.ok)throw new Error(data.error||"Błąd zapisu");
+
+    const link=location.origin+location.pathname+
+      "?odpowiedz="+encodeURIComponent(data.token);
+
+    pokaz(`
+      <div class="heart">💌</div>
+      <h1>Dziękuję!</h1>
+      <p>Twoja odpowiedź została zapisana.</p>
+      <p>Oto prywatny link do podejrzenia odpowiedzi:</p>
+      <input id="privateLink" readonly>
+      <button class="yes full" onclick="kopiuj()">Kopiuj prywatny link</button>
+      ${powrot()}
+    `);
+    document.getElementById("privateLink").value=link;
+  }catch(e){
+    pokaz(`<div class="heart">😕</div><h1>Nie udało się</h1><p>${bezpieczny(e.message)}</p>${powrot()}`);
+  }
+}
+
+function wyslijTak(e){
+  e.preventDefault();
+  zapisz("TAK",{
+    data:document.getElementById("data").value,
+    godzina:document.getElementById("godzina").value,
+    miejsce:document.getElementById("miejsce").value.trim()
+  });
+}
+
+function wyslijNie(e){
+  e.preventDefault();
+  zapisz("NIE",{
+    powod:document.getElementById("powod").value.trim()
+  });
+}
+
+async function kopiuj(){
+  const pole=document.getElementById("privateLink");
+  try{
+    await navigator.clipboard.writeText(pole.value);
+    alert("Link skopiowany!");
+  }catch{
+    pole.select();
+    document.execCommand("copy");
+    alert("Spróbuj skopiować zaznaczony link.");
+  }
+}
+
+function bezpieczny(s){
+  return String(s??"").replace(/[&<>"']/g,c=>({
+    "&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"
+  }[c]));
+}
+
+async function pokazOdpowiedz(token){
+  pokaz('<div class="heart">💌</div><h1>Ładuję odpowiedź...</h1>');
+  try{
+    const res=await fetch(API+"?token="+encodeURIComponent(token));
+    const o=await res.json();
+    if(!res.ok)throw new Error(o.error||"Nie znaleziono odpowiedzi");
+
+    pokaz(`
+      <div class="heart">💌</div>
+      <h1>Twoja odpowiedź</h1>
+      <p><b>Wybór:</b> ${bezpieczny(o.choice)}</p>
+      ${o.choice==="TAK"?`
+        <p><b>Data:</b> ${bezpieczny(o.answer.data)}</p>
+        <p><b>Godzina:</b> ${bezpieczny(o.answer.godzina)}</p>
+        <p><b>Miejsce:</b> ${bezpieczny(o.answer.miejsce)}</p>
+      `:`
+        <p><b>Powód:</b> ${bezpieczny(o.answer.powod||"Nie podano")}</p>
+      `}
+      <p class="small">To jest prywatny podgląd zapisanej odpowiedzi.</p>
+    `);
+  }catch(e){
+    pokaz(`<h1>Nie znaleziono odpowiedzi</h1><p>${bezpieczny(e.message)}</p>`);
+  }
+}
+
+const token=new URLSearchParams(location.search).get("odpowiedz");
+if(token)pokazOdpowiedz(token);
+</script>
+</body>
+</html>
