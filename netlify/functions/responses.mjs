@@ -1,4 +1,3 @@
-
 const headers = {
   "Content-Type": "application/json"
 };
@@ -108,4 +107,3 @@ export async function handler(event) {
     return response(500, { error: "Wystąpił błąd serwera" });
   }
 }
-
