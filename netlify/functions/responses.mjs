@@ -1,151 +1,185 @@
-import { randomUUID } from "node:crypto";
+import { randomUUID, timingSafeEqual } from "node:crypto";
 
-const headers = {
-  "Content-Type": "application/json",
-  "Cache-Control": "no-store"
+const UUID_REGEX =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+const baseHeaders = {
+  "Content-Type": "application/json; charset=utf-8",
+  "Cache-Control": "no-store",
+  // Jeśli frontend jest na tej samej domenie Netlify, możesz usunąć CORS.
+  // W przeciwnym razie ustaw ALLOWED_ORIGIN w zmiennych środowiskowych.
+  "Access-Control-Allow-Origin": process.env.ALLOWED_ORIGIN || "*",
+  "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
+  "Access-Control-Allow-Headers": "Content-Type, x-admin-password"
 };
 
 function response(statusCode, data) {
   return {
     statusCode,
-    headers,
-    body: JSON.stringify(data)
+    headers: baseHeaders,
+    body: data === null ? "" : JSON.stringify(data)
   };
 }
 
 async function supabase(path, options = {}) {
-  const url = process.env.SUPABASE_URL;
+  const url = process.env.SUPABASE_URL?.replace(/\/+$/, "");
   const key = process.env.SUPABASE_SERVICE_ROLE_KEY;
 
   if (!url || !key) {
-    throw new Error("Brak konfiguracji Supabase");
+    throw new Error("Brak konfiguracji Supabase (SUPABASE_URL / SUPABASE_SERVICE_ROLE_KEY)");
   }
 
-  return fetch(`${url}/rest/v1/${path}`, {
-    ...options,
-    headers: {
-      apikey: key,
-      "Content-Type": "application/json",
-      ...options.headers
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 8000);
+
+  try {
+    return await fetch(`${url}/rest/v1/${path}`, {
+      ...options,
+      signal: controller.signal,
+      headers: {
+        apikey: key,
+        Authorization: `Bearer ${key}`,
+        "Content-Type": "application/json",
+        ...options.headers
+      }
+    });
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
+function safeCompare(a, b) {
+  const bufA = Buffer.from(String(a || ""));
+  const bufB = Buffer.from(String(b || ""));
+  if (bufA.length !== bufB.length) return false;
+  return timingSafeEqual(bufA, bufB);
+}
+
+function isNonEmptyString(value, maxLength) {
+  return (
+    typeof value === "string" &&
+    value.trim().length > 0 &&
+    value.length <= maxLength
+  );
+}
+
+function validateAndSanitize(choice, answer) {
+  if (!["TAK", "NIE"].includes(choice)) {
+    return { error: "Nieprawidłowa odpowiedź" };
+  }
+
+  if (!answer || typeof answer !== "object" || Array.isArray(answer)) {
+    return { error: "Nieprawidłowa odpowiedź" };
+  }
+
+  if (choice === "TAK") {
+    if (
+      !isNonEmptyString(answer.data, 40) ||
+      !isNonEmptyString(answer.godzina, 20) ||
+      !isNonEmptyString(answer.miejsce, 160)
+    ) {
+      return { error: "Uzupełnij dane randki" };
     }
-  });
+
+    return {
+      answer: {
+        data: answer.data.trim(),
+        godzina: answer.godzina.trim(),
+        miejsce: answer.miejsce.trim()
+      }
+    };
+  }
+
+  // choice === "NIE"
+  const powod = String(answer.powod ?? "");
+
+  if (powod.length > 1000) {
+    return { error: "Odpowiedź jest za długa" };
+  }
+
+  return { answer: { powod: powod.trim() } };
 }
 
 export async function handler(event) {
   try {
-    if (event.httpMethod === "POST") {
+    const method = event.httpMethod;
+
+    if (method === "OPTIONS") {
+      return response(204, null);
+    }
+
+    // ---------- POST: zapis odpowiedzi ----------
+    if (method === "POST") {
       let body;
 
       try {
         body = JSON.parse(event.body || "{}");
       } catch {
-        return response(400, {
-          error: "Nieprawidłowy format danych"
-        });
+        return response(400, { error: "Nieprawidłowy format danych" });
       }
 
-      const { choice, answer } = body;
+      const validated = validateAndSanitize(body?.choice, body?.answer);
 
-      if (
-        !["TAK", "NIE"].includes(choice) ||
-        !answer ||
-        typeof answer !== "object"
-      ) {
-        return response(400, {
-          error: "Nieprawidłowa odpowiedź"
-        });
-      }
-
-      if (choice === "TAK") {
-        if (
-          !answer.data ||
-          !answer.godzina ||
-          !answer.miejsce ||
-          typeof answer.miejsce !== "string" ||
-          answer.miejsce.length > 160
-        ) {
-          return response(400, {
-            error: "Uzupełnij dane randki"
-          });
-        }
-      }
-
-      if (
-        choice === "NIE" &&
-        String(answer.powod || "").length > 1000
-      ) {
-        return response(400, {
-          error: "Odpowiedź jest za długa"
-        });
+      if (validated.error) {
+        return response(400, { error: validated.error });
       }
 
       const token = randomUUID();
 
       const result = await supabase("responses", {
         method: "POST",
-        headers: {
-          Prefer: "return=minimal"
-        },
+        headers: { Prefer: "return=minimal" },
         body: JSON.stringify({
           access_token: token,
-          choice,
-          answer
+          choice: body.choice,
+          answer: validated.answer
         })
       });
 
       if (!result.ok) {
-        const errorDetails = await result.text();
-
-        console.error("SUPABASE INSERT ERROR:", result.status, errorDetails);
-
-        return response(500, {
-          error: "Nie udało się zapisać odpowiedzi",
-          details: errorDetails,
-          status: result.status
-        });
+        console.error("SUPABASE INSERT ERROR:", result.status, await result.text());
+        return response(500, { error: "Nie udało się zapisać odpowiedzi" });
       }
 
       return response(200, { token });
     }
 
-    if (event.httpMethod === "GET") {
+    // ---------- GET ----------
+    if (method === "GET") {
       const params = event.queryStringParameters || {};
 
+      // Pobranie pojedynczej odpowiedzi po tokenie
       if (params.token) {
+        if (!UUID_REGEX.test(params.token)) {
+          return response(400, { error: "Nieprawidłowy token" });
+        }
+
         const result = await supabase(
-          `responses?access_token=eq.${encodeURIComponent(params.token)}&select=choice,answer,created_at`
+          `responses?access_token=secret~+removed)}&select=choice,answer,created_at`
         );
 
         if (!result.ok) {
-          const errorDetails = await result.text();
-
-          return response(500, {
-            error: "Błąd bazy danych",
-            details: errorDetails,
-            status: result.status
-          });
+          console.error("SUPABASE SELECT ERROR:", result.status, await result.text());
+          return response(500, { error: "Błąd bazy danych" });
         }
 
         const rows = await result.json();
 
         if (!rows.length) {
-          return response(404, {
-            error: "Nie znaleziono odpowiedzi"
-          });
+          return response(404, { error: "Nie znaleziono odpowiedzi" });
         }
 
         return response(200, rows[0]);
       }
 
-      const password = event.headers["x-admin-password"];
+      // Lista wszystkich odpowiedzi (admin)
+      const password = event.headers?.["x-admin-password"];
 
       if (
         !process.env.ADMIN_PASSWORD ||
-        password !== process.env.ADMIN_PASSWORD
+        !safeCompare(password, process.env.ADMIN_PASSWORD)
       ) {
-        return response(401, {
-          error: "Nieprawidłowe hasło"
-        });
+        return response(401, { error: "Nieprawidłowe hasło" });
       }
 
       const result = await supabase(
@@ -153,27 +187,16 @@ export async function handler(event) {
       );
 
       if (!result.ok) {
-        const errorDetails = await result.text();
-
-        return response(500, {
-          error: "Błąd bazy danych",
-          details: errorDetails,
-          status: result.status
-        });
+        console.error("SUPABASE LIST ERROR:", result.status, await result.text());
+        return response(500, { error: "Błąd bazy danych" });
       }
 
       return response(200, await result.json());
     }
 
-    return response(405, {
-      error: "Niedozwolona metoda"
-    });
-
+    return response(405, { error: "Niedozwolona metoda" });
   } catch (error) {
     console.error("FUNCTION ERROR:", error);
-
-    return response(500, {
-      error: "Wystąpił błąd serwera"
-    });
+    return response(500, { error: "Wystąpił błąd serwera" });
   }
 }
