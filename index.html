@@ -8,7 +8,7 @@
 <style>
 *{box-sizing:border-box}
 body{
-  margin:0;min-height:100vh;display:flex;
+  margin:0;min-height:100vh;min-height:100dvh;display:flex;
   justify-content:center;align-items:center;
   padding:20px;font-family:Arial,sans-serif;
   background:linear-gradient(135deg,#ffe0eb,#f5b5ce,#eaa0bd);
@@ -26,6 +26,10 @@ button{
   border:0;border-radius:13px;padding:15px 25px;
   margin:8px;font-size:16px;font-weight:bold;cursor:pointer
 }
+button:disabled{opacity:.6;cursor:wait}
+button:focus-visible,input:focus-visible,textarea:focus-visible{
+  outline:3px solid #593044;outline-offset:2px
+}
 .yes{background:#c94f7c;color:white}
 .no{background:#f7e5ed;color:#a33e68}
 input,textarea{
@@ -37,11 +41,12 @@ label{display:block;text-align:left;font-weight:bold;font-size:14px}
 textarea{min-height:100px}
 .full{width:100%;margin:10px 0}
 .small{font-size:12px;color:#a18b98}
+.err{color:#b3261e;font-weight:bold;min-height:1.4em;margin:0 0 8px}
 </style>
 </head>
 
 <body>
-<div class="card" id="app">
+<div class="card" id="app" aria-live="polite">
   <div class="heart">❤️</div>
   <h1>Mam do Ciebie pytanie...</h1>
   <p>Czy dasz się zaprosić na randkę? 🥰</p>
@@ -51,14 +56,38 @@ textarea{min-height:100px}
 </div>
 
 <script>
-const app=document.getElementById("app");
-const API="/.netlify/functions/responses";
+const app = document.getElementById("app");
+// Działa od razu na Netlify, bez przekierowania w netlify.toml
+const API = "/.netlify/functions/responses";
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
-function pokaz(html){app.innerHTML=html}
-function powrot(){return '<button class="no full" onclick="start()">Wróć</button>'}
+function pokaz(html){ app.innerHTML = html; }
+function powrot(){ return '<button class="no full" onclick="start()">Wróć</button>'; }
+
+function bezpieczny(s){
+  return String(s ?? "").replace(/[&<>"']/g, c => ({
+    "&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"
+  }[c]));
+}
+
+// Bezpieczne wywołanie API: nie wywala się, gdy serwer zwróci nie-JSON
+async function wywolaj(url, opcje){
+  let res;
+  try{
+    res = await fetch(url, opcje);
+  }catch{
+    throw new Error("Brak połączenia z serwerem. Spróbuj ponownie.");
+  }
+  let data = null;
+  try{ data = await res.json(); }catch{}
+  if(!res.ok){
+    throw new Error((data && data.error) || "Błąd serwera (" + res.status + ")");
+  }
+  return data;
+}
 
 function start(){
-  history.replaceState(null,"",location.pathname);
+  history.replaceState(null, "", location.pathname);
   pokaz(`
     <div class="heart">❤️</div>
     <h1>Mam do Ciebie pytanie...</h1>
@@ -75,18 +104,19 @@ function tak(){
     <h1>Super!</h1>
     <p>To ustalmy naszą randkę ❤️</p>
     <form onsubmit="wyslijTak(event)">
-      <label>Data randki:</label>
+      <label for="data">Data randki:</label>
       <input type="date" id="data" required>
-      <label>Godzina:</label>
+      <label for="godzina">Godzina:</label>
       <input type="time" id="godzina" required>
-      <label>Miejsce randki:</label>
+      <label for="miejsce">Miejsce randki:</label>
       <input type="text" id="miejsce" maxlength="160"
       placeholder="Gdzie się wybierzemy?" required>
-      <button class="yes full" type="submit">Potwierdzam ❤️</button>
+      <p class="err" id="blad" role="alert"></p>
+      <button class="yes full" type="submit" id="wyslij">Potwierdzam ❤️</button>
     </form>
     ${powrot()}
   `);
-  document.getElementById("data").min=new Date().toLocaleDateString("en-CA");
+  document.getElementById("data").min = new Date().toLocaleDateString("en-CA");
 }
 
 function nie(){
@@ -95,105 +125,112 @@ function nie(){
     <h1>Ojej...</h1>
     <p>Mogę wiedzieć dlaczego? Oczywiście, jeśli masz ochotę odpowiedzieć.</p>
     <form onsubmit="wyslijNie(event)">
-      <label>Dlaczego?</label>
+      <label for="powod">Dlaczego?</label>
       <textarea id="powod" maxlength="1000"
       placeholder="Napisz swoją odpowiedź..."></textarea>
-      <button class="yes full" type="submit">Wyślij odpowiedź</button>
+      <p class="err" id="blad" role="alert"></p>
+      <button class="yes full" type="submit" id="wyslij">Wyślij odpowiedź</button>
     </form>
     ${powrot()}
   `);
 }
 
-async function zapisz(choice,answer){
-  pokaz('<div class="heart">💌</div><h1>Chwilka...</h1><p>Zapisuję odpowiedź.</p>');
-  try{
-    const res=await fetch(API,{
-      method:"POST",
-      headers:{"Content-Type":"application/json"},
-      body:JSON.stringify({choice,answer})
-    });
-    const data=await res.json();
-    if(!res.ok)throw new Error(data.error||"Błąd zapisu");
+async function zapisz(choice, answer){
+  const przycisk = document.getElementById("wyslij");
+  const blad = document.getElementById("blad");
+  if(przycisk) przycisk.disabled = true;   // blokada podwójnego wysłania
+  if(blad) blad.textContent = "";
 
-    const link=location.origin+location.pathname+
-      "?odpowiedz="+encodeURIComponent(data.token);
+  try{
+    const data = await wywolaj(API, {
+      method: "POST",
+      headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({choice, answer})
+    });
+
+    const link = location.origin + location.pathname +
+      "?odpowiedz=" + encodeURIComponent(data.token);
 
     pokaz(`
       <div class="heart">💌</div>
       <h1>Dziękuję!</h1>
       <p>Twoja odpowiedź została zapisana.</p>
       <p>Oto prywatny link do podejrzenia odpowiedzi:</p>
-      <input id="privateLink" readonly>
-      <button class="yes full" onclick="kopiuj()">Kopiuj prywatny link</button>
+      <input id="privateLink" readonly aria-label="Prywatny link">
+      <button class="yes full" id="kopiuj" onclick="kopiuj()">Kopiuj prywatny link</button>
       ${powrot()}
     `);
-    document.getElementById("privateLink").value=link;
+    document.getElementById("privateLink").value = link;
   }catch(e){
-    pokaz(`<div class="heart">😕</div><h1>Nie udało się</h1><p>${bezpieczny(e.message)}</p>${powrot()}`);
+    // formularz zostaje, więc nic nie przepada
+    if(blad) blad.textContent = e.message;
+    if(przycisk) przycisk.disabled = false;
   }
 }
 
 function wyslijTak(e){
   e.preventDefault();
-  zapisz("TAK",{
-    data:document.getElementById("data").value,
-    godzina:document.getElementById("godzina").value,
-    miejsce:document.getElementById("miejsce").value.trim()
-  });
+  const data = document.getElementById("data").value;
+  const godzina = document.getElementById("godzina").value;
+  const miejsce = document.getElementById("miejsce").value.trim();
+
+  if(!data || !godzina || !miejsce){
+    document.getElementById("blad").textContent = "Uzupełnij datę, godzinę i miejsce.";
+    return;
+  }
+  zapisz("TAK", {data, godzina, miejsce});
 }
 
 function wyslijNie(e){
   e.preventDefault();
-  zapisz("NIE",{
-    powod:document.getElementById("powod").value.trim()
-  });
+  zapisz("NIE", {powod: document.getElementById("powod").value.trim()});
 }
 
 async function kopiuj(){
-  const pole=document.getElementById("privateLink");
+  const pole = document.getElementById("privateLink");
+  const btn = document.getElementById("kopiuj");
   try{
     await navigator.clipboard.writeText(pole.value);
-    alert("Link skopiowany!");
+    btn.textContent = "Skopiowano ✓";
   }catch{
     pole.select();
     document.execCommand("copy");
-    alert("Spróbuj skopiować zaznaczony link.");
+    btn.textContent = "Zaznaczone, skopiuj ręcznie";
   }
-}
-
-function bezpieczny(s){
-  return String(s??"").replace(/[&<>"']/g,c=>({
-    "&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"
-  }[c]));
 }
 
 async function pokazOdpowiedz(token){
   pokaz('<div class="heart">💌</div><h1>Ładuję odpowiedź...</h1>');
+
+  if(!UUID.test(token)){
+    pokaz(`<div class="heart">😕</div><h1>Nieprawidłowy link</h1><p>Ten link wygląda na uszkodzony.</p>${powrot()}`);
+    return;
+  }
+
   try{
-    const res=await fetch(API+"?token="+encodeURIComponent(token));
-    const o=await res.json();
-    if(!res.ok)throw new Error(o.error||"Nie znaleziono odpowiedzi");
+    const o = await wywolaj(API + "?token=" + encodeURIComponent(token));
+    const a = o.answer || {};
 
     pokaz(`
       <div class="heart">💌</div>
       <h1>Twoja odpowiedź</h1>
       <p><b>Wybór:</b> ${bezpieczny(o.choice)}</p>
-      ${o.choice==="TAK"?`
-        <p><b>Data:</b> ${bezpieczny(o.answer.data)}</p>
-        <p><b>Godzina:</b> ${bezpieczny(o.answer.godzina)}</p>
-        <p><b>Miejsce:</b> ${bezpieczny(o.answer.miejsce)}</p>
-      `:`
-        <p><b>Powód:</b> ${bezpieczny(o.answer.powod||"Nie podano")}</p>
+      ${o.choice === "TAK" ? `
+        <p><b>Data:</b> ${bezpieczny(a.data)}</p>
+        <p><b>Godzina:</b> ${bezpieczny(a.godzina)}</p>
+        <p><b>Miejsce:</b> ${bezpieczny(a.miejsce)}</p>
+      ` : `
+        <p><b>Powód:</b> ${bezpieczny(a.powod || "Nie podano")}</p>
       `}
       <p class="small">To jest prywatny podgląd zapisanej odpowiedzi.</p>
     `);
   }catch(e){
-    pokaz(`<h1>Nie znaleziono odpowiedzi</h1><p>${bezpieczny(e.message)}</p>`);
+    pokaz(`<div class="heart">😕</div><h1>Nie znaleziono odpowiedzi</h1><p>${bezpieczny(e.message)}</p>${powrot()}`);
   }
 }
 
-const token=new URLSearchParams(location.search).get("odpowiedz");
-if(token)pokazOdpowiedz(token);
+const token = new URLSearchParams(location.search).get("odpowiedz");
+if(token) pokazOdpowiedz(token);
 </script>
 </body>
 </html>
